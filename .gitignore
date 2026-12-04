@@ -1,2 +1,5 @@
 .venv
 /.idea
+.env
+assistant_name.txt
+__pycache__/
