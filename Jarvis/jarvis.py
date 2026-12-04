@@ -3,14 +3,57 @@ import os
 import random
 import subprocess
 import sys
+import traceback
 import webbrowser as wb
 from pathlib import Path
 
-import pyjokes
-import pyautogui
-import pyttsx3
-import speech_recognition as sr
-import wikipedia
+# LOGGING + CRASH REPORTING
+# Everything is written next to this file so problems are visible even when
+# Jarvis runs silently (pythonw) or crashes before any speech happens.
+LOG_FILE = Path(__file__).resolve().parent / "jarvis_log.txt"
+
+def log(msg):
+    line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {msg}"
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        if sys.stdout:  # None under pythonw (silent mode)
+            print(msg)
+    except Exception:
+        pass
+
+def fatal(err_text):
+    """Log a startup crash and show a Windows message box (visible in silent mode)."""
+    log("[FATAL]\n" + err_text)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                err_text[-900:] + f"\n\nFull log: {LOG_FILE}",
+                "Jarvis could not start",
+                0x10,
+            )
+        except Exception:
+            pass
+    sys.exit(1)
+
+try:
+    import pyjokes
+    import pyautogui
+    import pyttsx3
+    import speech_recognition as sr
+    import wikipedia
+except Exception:
+    fatal(
+        "A required library is missing or broken.\n"
+        "This usually means the WRONG Python was used.\n"
+        "Start Jarvis with Jarvis.bat (it uses the .venv automatically).\n\n"
+        + traceback.format_exc()
+    )
 
 try:
     import winsound  # Windows-only: short beep = "your turn to speak"
@@ -92,24 +135,27 @@ STRINGS = {
     }
 }
 
-# INIT
-engine = pyttsx3.init()
-voices = engine.getProperty('voices')
+# TTS INIT (lazy: created on first speak, inside the crash guard)
+engine = None
 VOICE_MAP = {'fr': None, 'en': None}
 
-for voice in voices:
-    v_lang = str(voice.languages).lower()
-    if "fr-fr" in v_lang or "french" in voice.name.lower():
-        VOICE_MAP['fr'] = voice.id
-    if "en-us" in v_lang or "english" in voice.name.lower():
-        VOICE_MAP['en'] = voice.id
+def init_tts():
+    global engine
+    engine = pyttsx3.init()
+    voices = engine.getProperty('voices')
+    for voice in voices:
+        v_lang = str(voice.languages).lower()
+        if "fr-fr" in v_lang or "french" in voice.name.lower():
+            VOICE_MAP['fr'] = voice.id
+        if "en-us" in v_lang or "english" in voice.name.lower():
+            VOICE_MAP['en'] = voice.id
+    engine.setProperty('rate', 170)
+    engine.setProperty('volume', 1)
+    log(f"[tts] initialized ({len(voices)} voices found)")
 
 def set_voice(lang):
     if VOICE_MAP.get(lang):
         engine.setProperty('voice', VOICE_MAP[lang])
-
-engine.setProperty('rate', 170)
-engine.setProperty('volume', 1)
 
 # One recognizer for the whole session: its noise threshold stays calibrated
 # and keeps adapting, instead of resetting on every command.
@@ -121,22 +167,24 @@ recognizer.non_speaking_duration = 0.5
 # CORE FUNCTIONS
 def speak(text, lang='en'):
     global engine
-    print(f"[jarvis] {text}")
+    log(f"[jarvis] {text}")
     try:
+        if engine is None:
+            init_tts()
         set_voice(lang)
         engine.say(text)
         engine.runAndWait()
-    except Exception:
+    except Exception as e:
+        log(f"[tts] error: {e!r} - reinitializing")
         # Re-init once if the TTS engine got stuck, so Jarvis never stays mute.
         try:
-            engine = pyttsx3.init()
-            engine.setProperty('rate', 170)
-            engine.setProperty('volume', 1)
+            engine = None
+            init_tts()
             set_voice(lang)
             engine.say(text)
             engine.runAndWait()
-        except Exception:
-            pass  # text is still printed on the console
+        except Exception as e2:
+            log(f"[tts] failed again: {e2!r}")
 
 def beep(freq=880, ms=150):
     """Short cue meaning: Jarvis is listening, your turn to speak."""
@@ -146,7 +194,7 @@ def beep(freq=880, ms=150):
         except RuntimeError:
             pass
     else:
-        print("\a", end="", flush=True)
+        log("\a")
 
 def setup_mic():
     """One-time calibration at startup so soft speech is picked up later."""
@@ -154,7 +202,7 @@ def setup_mic():
     with sr.Microphone() as source:
         recognizer.adjust_for_ambient_noise(source, duration=CALIBRATION_SECONDS)
     recognizer.energy_threshold = max(120, recognizer.energy_threshold * ENERGY_SENSITIVITY)
-    print(f"[mic] calibrated, energy threshold = {recognizer.energy_threshold:.0f}")
+    log(f"[mic] calibrated, energy threshold = {recognizer.energy_threshold:.0f}")
 
 def open_media(path):
     cmd = "xdg-open" if sys.platform != "win32" else "start"
@@ -167,14 +215,12 @@ def get_time(lang='en'):
     timer = datetime.datetime.now().strftime("%H:%M:%S")
     speak(STRINGS[lang]['time'], lang)
     speak(timer, lang='en')
-    print(f"[{lang}] {timer}")
 
 def get_date(lang='en'):
     now = datetime.datetime.now()
     speak(STRINGS[lang]['date'], lang)
     date_str = f"{now.day} {now.strftime('%B')} {now.year}"
     speak(date_str, lang)
-    print(f"[{lang}] {date_str}")
 
 def wish_me(lang='en'):
     speak(STRINGS[lang]['welcome'], lang)
@@ -197,7 +243,7 @@ def take_screenshot(lang='en'):
 def take_command():
     try:
         with sr.Microphone() as source:
-            print(f"[mic] {STRINGS['en']['listening']}")
+            log(f"[mic] {STRINGS['en']['listening']}")
             try:
                 audio = recognizer.listen(source, timeout=LISTEN_TIMEOUT, phrase_time_limit=PHRASE_LIMIT)
             except sr.WaitTimeoutError:
@@ -206,11 +252,11 @@ def take_command():
         speak(STRINGS['en']['mic_error'])
         return None
 
-    print(f"[mic] {STRINGS['en']['recognizing']}")
+    log(f"[mic] {STRINGS['en']['recognizing']}")
     for lang_code in STT_LANGUAGES:
         try:
             query = recognizer.recognize_google(audio, language=lang_code)
-            print(f"[you] ({lang_code}) {query}")
+            log(f"[you] ({lang_code}) {query}")
             return query.lower()
         except sr.UnknownValueError:
             continue  # try the next language
@@ -291,25 +337,33 @@ def process_query(query):
         speak(s['unknown'], lang)
     return True
 
-# MAIN
-if __name__ == "__main__":
+def main():
+    log(f"[start] python {sys.version.split()[0]} at {sys.executable}")
     try:
         setup_mic()
     except OSError:
-        print("[error] No microphone found. Check your mic and try again.")
+        log("[error] No microphone found. Check your mic and try again.")
         speak(STRINGS['en']['mic_error'])
         sys.exit(1)
 
     wish_me('en')
     speak(STRINGS['en']['ready'])
     beep()
+    while True:
+        query = take_command()
+        if not query:
+            continue
+        if not process_query(query):
+            break
+        beep()  # your turn again
+
+# MAIN
+if __name__ == "__main__":
     try:
-        while True:
-            query = take_command()
-            if not query:
-                continue
-            if not process_query(query):
-                break
-            beep()  # your turn again
+        main()
     except KeyboardInterrupt:
-        print("\nBye!")
+        log("Bye!")
+    except SystemExit:
+        raise
+    except Exception:
+        fatal(traceback.format_exc())

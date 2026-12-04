@@ -2,4 +2,5 @@
 /.idea
 .env
 assistant_name.txt
+jarvis_log.txt
 __pycache__/
