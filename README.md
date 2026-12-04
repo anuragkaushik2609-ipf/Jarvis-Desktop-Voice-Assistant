@@ -38,7 +38,9 @@ Why choose this version of Jarvis?
 
 ## Requirements
 
-Python 3.6+
+Python 3.10 – 3.13 (3.12 recommended)
+
+> ⚠️ Avoid Python 3.14+: PyAudio's prebuilt Windows wheels are only available up to Python 3.13. On newer versions pip tries to compile from source and fails without Visual C++ Build Tools.
 
 ## 📌Installation
 
@@ -85,8 +87,17 @@ Before running Jarvis on Linux, you need to install some system dependencies:
   sudo dnf install -y python3-tkinter python3-devel scrot
   ```
 
-### 6. Install PyAudio
-   - Follow the instructions given **[here](https://stackoverflow.com/questions/52283840/i-cant-install-pyaudio-on-windows-how-to-solve-error-microsoft-visual-c-14)**
+### 6. Install PyAudio (microphone support)
+   - On Windows with Python 3.10–3.13, a prebuilt wheel installs directly:
+     ```bash
+     pip install pyaudio
+     ```
+   - On Linux, install the PortAudio headers first, then PyAudio:
+     ```bash
+     sudo apt-get install -y portaudio19-dev   # Ubuntu/Debian
+     pip install pyaudio
+     ```
+   - If pip tries to build from source and asks for "Microsoft Visual C++ 14.0", your Python is too new (3.14+). Install Python 3.12 and recreate the virtual environment with it.
 
 6. **Run the Assistant**
   - Run the main script:
