@@ -62,7 +62,7 @@ except ImportError:
 
 # AUDIO SETTINGS
 STT_LANGUAGES = ["en-IN", "fr-FR"]  # tried in order; put "fr-FR" first if you mainly speak French
-ENERGY_SENSITIVITY = 0.9  # lower = more sensitive to soft speech (0.5 - 1.0)
+ENERGY_SENSITIVITY = 0.6  # lower = more sensitive to soft speech (0.5 - 1.0)
 CALIBRATION_SECONDS = 1.5  # one-time startup calibration (stay quiet during it)
 LISTEN_TIMEOUT = 6  # seconds to wait for speech to start
 PHRASE_LIMIT = 12  # max seconds for one spoken command
@@ -99,7 +99,8 @@ STRINGS = {
         'repeat': "Je n'ai pas bien entendu. Répétez, s'il vous plaît.",
         'net_error': "Je n'arrive pas à joindre le service vocal. Vérifiez votre connexion internet.",
         'unknown': "Désolé, je ne connais pas encore cette commande.",
-        'mic_error': "Micro introuvable. Vérifiez votre microphone."
+        'mic_error': "Micro introuvable. Vérifiez votre microphone.",
+        'hear_hint': "Je suis toujours à l'écoute. Si je ne vous entends pas, parlez un peu plus près du micro après le bip."
     },
     'en': {
         'welcome': "Welcome back, sir!",
@@ -131,7 +132,8 @@ STRINGS = {
         'repeat': "I couldn't hear that properly. Please say it again.",
         'net_error': "I can't reach the speech service. Please check your internet connection.",
         'unknown': "Sorry, I don't know that command yet.",
-        'mic_error': "Microphone not found. Please check your mic."
+        'mic_error': "Microphone not found. Please check your mic.",
+        'hear_hint': "I am still listening. If I miss you, speak a little closer to the microphone after the beep."
     }
 }
 
@@ -161,8 +163,9 @@ def set_voice(lang):
 # and keeps adapting, instead of resetting on every command.
 recognizer = sr.Recognizer()
 recognizer.dynamic_energy_threshold = True
-recognizer.pause_threshold = 0.8
-recognizer.non_speaking_duration = 0.5
+recognizer.pause_threshold = 1.0
+recognizer.non_speaking_duration = 0.6
+recognizer.dynamic_energy_adjustment_ratio = 1.2
 
 # CORE FUNCTIONS
 def speak(text, lang='en'):
@@ -201,7 +204,7 @@ def setup_mic():
     speak(STRINGS['en']['calibrating'])
     with sr.Microphone() as source:
         recognizer.adjust_for_ambient_noise(source, duration=CALIBRATION_SECONDS)
-    recognizer.energy_threshold = max(120, recognizer.energy_threshold * ENERGY_SENSITIVITY)
+    recognizer.energy_threshold = max(80, recognizer.energy_threshold * ENERGY_SENSITIVITY)
     log(f"[mic] calibrated, energy threshold = {recognizer.energy_threshold:.0f}")
 
 def open_media(path):
@@ -247,7 +250,8 @@ def take_command():
             try:
                 audio = recognizer.listen(source, timeout=LISTEN_TIMEOUT, phrase_time_limit=PHRASE_LIMIT)
             except sr.WaitTimeoutError:
-                return None  # silence: keep waiting quietly, no spam
+                log("[mic] silence (nothing captured)")
+                return None
     except OSError:
         speak(STRINGS['en']['mic_error'])
         return None
@@ -300,6 +304,7 @@ def load_name():
 
 def process_query(query):
     """Handle one command with spoken feedback. Returns False to stop Jarvis."""
+    query = query.replace("you tube", "youtube")
     lang = 'fr' if any(w in query for w in ["heure", "date", "musique", "ouvre", "extinction", "redémarrage"]) else 'en'
     s = STRINGS[lang]
 
@@ -349,10 +354,17 @@ def main():
     wish_me('en')
     speak(STRINGS['en']['ready'])
     beep()
+    timeouts = 0
+    hinted = False
     while True:
         query = take_command()
         if not query:
+            timeouts += 1
+            if timeouts >= 5 and not hinted:
+                speak(STRINGS['en']['hear_hint'])
+                hinted = True
             continue
+        timeouts = 0
         if not process_query(query):
             break
         beep()  # your turn again
