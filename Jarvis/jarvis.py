@@ -137,27 +137,25 @@ STRINGS = {
     }
 }
 
-# TTS INIT (lazy: created on first speak, inside the crash guard)
-engine = None
+# TTS: a fresh engine per utterance. Windows SAPI5 has a known bug where
+# consecutive runAndWait() calls on one engine silently skip speech
+# (greeting printed but never spoken). A new engine each time is reliable.
 VOICE_MAP = {'fr': None, 'en': None}
+_voices_scanned = False
 
-def init_tts():
-    global engine
-    engine = pyttsx3.init()
-    voices = engine.getProperty('voices')
+def _scan_voices(eng):
+    global _voices_scanned
+    if _voices_scanned:
+        return
+    voices = eng.getProperty('voices')
     for voice in voices:
         v_lang = str(voice.languages).lower()
         if "fr-fr" in v_lang or "french" in voice.name.lower():
             VOICE_MAP['fr'] = voice.id
         if "en-us" in v_lang or "english" in voice.name.lower():
             VOICE_MAP['en'] = voice.id
-    engine.setProperty('rate', 170)
-    engine.setProperty('volume', 1)
-    log(f"[tts] initialized ({len(voices)} voices found)")
-
-def set_voice(lang):
-    if VOICE_MAP.get(lang):
-        engine.setProperty('voice', VOICE_MAP[lang])
+    _voices_scanned = True
+    log(f"[tts] {len(voices)} voices found")
 
 # One recognizer for the whole session: its noise threshold stays calibrated
 # and keeps adapting, instead of resetting on every command.
@@ -169,25 +167,21 @@ recognizer.dynamic_energy_adjustment_ratio = 1.2
 
 # CORE FUNCTIONS
 def speak(text, lang='en'):
-    global engine
     log(f"[jarvis] {text}")
+    if not text:
+        return
     try:
-        if engine is None:
-            init_tts()
-        set_voice(lang)
-        engine.say(text)
-        engine.runAndWait()
+        eng = pyttsx3.init()
+        eng.setProperty('rate', 170)
+        eng.setProperty('volume', 1)
+        _scan_voices(eng)
+        if VOICE_MAP.get(lang):
+            eng.setProperty('voice', VOICE_MAP[lang])
+        eng.say(text)
+        eng.runAndWait()
+        eng.stop()
     except Exception as e:
-        log(f"[tts] error: {e!r} - reinitializing")
-        # Re-init once if the TTS engine got stuck, so Jarvis never stays mute.
-        try:
-            engine = None
-            init_tts()
-            set_voice(lang)
-            engine.say(text)
-            engine.runAndWait()
-        except Exception as e2:
-            log(f"[tts] failed again: {e2!r}")
+        log(f"[tts] error: {e!r}")
 
 def beep(freq=880, ms=150):
     """Short cue meaning: Jarvis is listening, your turn to speak."""
@@ -226,15 +220,15 @@ def get_date(lang='en'):
     speak(date_str, lang)
 
 def wish_me(lang='en'):
-    speak(STRINGS[lang]['welcome'], lang)
     hour = datetime.datetime.now().hour
     if 4 <= hour < 12: key = 'morning'
     elif 12 <= hour < 18: key = 'afternoon'
     elif 18 <= hour < 24: key = 'evening'
     else: key = 'night'
-    speak(STRINGS[lang][key], lang)
     name = load_name()
-    speak(STRINGS[lang]['service'].format(name), lang)
+    greeting = "{} {} {}".format(
+        STRINGS[lang]['welcome'], STRINGS[lang][key], STRINGS[lang]['service'].format(name))
+    speak(greeting, lang)
 
 def take_screenshot(lang='en'):
     pictures = Path.home() / "Pictures"
