@@ -78,11 +78,18 @@ except Exception:
     send2trash = None
 
 # AUDIO SETTINGS
-STT_LANGUAGES = ["en-IN"]  # add "fr-FR" to the list if you also speak French (slower on misses)
+STT_LANGUAGES = ["en-IN", "hi-IN"]  # English first, Hindi fallback (Hinglish supported)
 ENERGY_SENSITIVITY = 0.6  # lower = more sensitive to soft speech (0.5 - 1.0)
 CALIBRATION_SECONDS = 1.5  # one-time startup calibration (stay quiet during it)
 LISTEN_TIMEOUT = 6  # seconds to wait for speech to start
 PHRASE_LIMIT = 12  # max seconds for one spoken command
+
+# WAKE WORD + CONTROL: say 'OK Jarvis' to activate, 'quiet' to stop talking, 'offline' to exit
+REQUIRE_WAKE_WORD = True
+ACTIVE_WINDOW = 20  # seconds after a wake word where direct commands are accepted
+WAKE_WORDS = ["jarvis", "jarvish", "jarves", "jarvisu", "jervis", "jarbis", "service"]
+QUIET_WORDS = ["quiet", "chup", "chup ho", "stop talking", "ruko", "ruk jao", "shant", "quiet jarvis"]
+OFFLINE_WORDS = ["offline", "go offline", "off line", "exit", "quit"]
 
 # BASIC LANGUAGE STRINGS
 STRINGS = {
@@ -170,9 +177,61 @@ STRINGS = {
         'delete_error': "I couldn't delete {}. It may be open or protected.",
         'retry_ask': "Should I try again?",
         'delete_failed': "Still couldn't delete it. Please close the file and try again.",
-        'no_trash_lib': "The delete tool isn't installed. Run: pip install send2trash."
+        'no_trash_lib': "The delete tool isn't installed. Run: pip install send2trash.",
+        'yes_listening': "Yes? I'm listening.",
+        'quiet_ok': "Okay, I'll be quiet.",
+        'calc_result': "{} equals {}.",
+        'calc_error': "I couldn't calculate that.",
+        'media_done': "Done.",
+        'closed': "Closed the window.",
+        'note_done': "I wrote that in Sticky Notes.",
+        'opening_app': "Opening {}."
     }
 }
+
+# HINDI / HINGLISH SUPPORT: map common Devanagari words to English so the
+# same command router understands Hindi voice (hi-IN) output.
+HI_MAP = {
+    "जार्विस": "jarvis", "जारविस": "jarvis", "जार्विसू": "jarvis",
+    "खोलो": "open", "खोल": "open", "खोलिए": "open", "चालू करो": "open",
+    "चलाओ": "play", "बजाओ": "play", "बजा": "play", "गाना": "song", "गाने": "song",
+    "बंद करो": "close", "बंद कर": "close", "बंद": "close",
+    "सूची": "list", "लिस्ट": "list", "बनाओ": "make", "बना": "make",
+    "हटाओ": "delete", "हटा": "delete", "डिलीट": "delete", "मिटाओ": "delete",
+    "समय": "time", "वक्त": "time", "तारीख": "date", "दिनांक": "date",
+    "चुप": "quiet", "रुको": "quiet", "शांत": "quiet", "ऑफलाइन": "offline", "ऑफ लाइन": "offline",
+    "हाँ": "yes", "हां": "yes", "हा": "yes", "नहीं": "no", "ना": "no",
+    "नोटपैड": "notepad", "कैलकुलेटर": "calculator", "क्रोम": "chrome", "कैमरा": "camera",
+    "कैलेंडर": "calendar", "मेल": "mail", "नक्शे": "maps", "नक्शा": "maps", "फोटो": "photos",
+    "फोटोज": "photos", "स्टोर": "store", "संगीत": "music", "यूट्यूब": "youtube", "यूट्यूब": "youtube",
+    "कैलकुलेट": "calculate", "हिसाब": "calculate", "कितना": "calculate",
+    "आवाज": "volume", "आवाज़": "volume", "बढ़ाओ": "up", "कम करो": "down",
+    "अगला": "next", "पिछला": "previous", "रोको": "pause",
+}
+
+def normalize_hi(text):
+    for hi, en in HI_MAP.items():
+        text = text.replace(hi, en)
+    return " ".join(text.split()).strip()
+
+def has_wake(query):
+    return any(w in query for w in WAKE_WORDS)
+
+def strip_wake(query):
+    for w in ["ok jarvis", "okay jarvis", "hey jarvis"] + WAKE_WORDS:
+        query = query.replace(w, " ")
+    return " ".join(query.split()).strip()
+
+def is_quiet(query):
+    q = query.strip()
+    return any(q == w or q.startswith(w + " ") or q.endswith(" " + w) for w in QUIET_WORDS)
+
+def is_offline(query):
+    q = strip_wake(query).strip()
+    return q in OFFLINE_WORDS
+
+_mic_source = None   # set when the microphone opens; used for speech interruption
+_pending = None      # a command captured while Jarvis was talking (barge-in)
 
 # TTS: a fresh engine per utterance. Windows SAPI5 has a known bug where
 # consecutive runAndWait() calls on one engine silently skip speech
@@ -204,10 +263,7 @@ recognizer.dynamic_energy_adjustment_ratio = 1.2
 recognizer.operation_timeout = 5  # seconds; prevents endless hangs on slow network
 
 # CORE FUNCTIONS
-def speak(text, lang='en'):
-    log(f"[jarvis] {text}")
-    if not text:
-        return
+def _say_once(text, lang='en'):
     try:
         eng = pyttsx3.init()
         eng.setProperty('rate', 170)
@@ -220,6 +276,43 @@ def speak(text, lang='en'):
         eng.stop()
     except Exception as e:
         log(f"[tts] error: {e!r}")
+
+def _check_interrupt():
+    """Between sentences, listen briefly; if the user speaks, stop talking."""
+    global _pending
+    if _mic_source is None:
+        return False
+    try:
+        _drain_mic(_mic_source)
+        audio = recognizer.listen(_mic_source, timeout=0.6, phrase_time_limit=3)
+    except Exception:
+        return False
+    try:
+        q = normalize_hi(recognizer.recognize_google(audio, language=STT_LANGUAGES[0]).lower())
+    except Exception:
+        return False
+    if not q:
+        return False
+    log(f"[interrupt] {q}")
+    if is_quiet(q):
+        return True
+    _pending = q  # user spoke -> stop and handle their words next
+    return True
+
+def speak(text, lang='en'):
+    log(f"[jarvis] {text}")
+    if not text:
+        return
+    # Long text is spoken sentence-by-sentence so the user can interrupt
+    # ("quiet" to stop, or a new command to change the task mid-way).
+    parts = re.split(r'(?<=[.!?])\s+', text) if (len(text) > 80 and _mic_source is not None) else [text]
+    for i, part in enumerate(parts):
+        if not part.strip():
+            continue
+        _say_once(part, lang)
+        if i < len(parts) - 1 and _check_interrupt():
+            log("[tts] interrupted by user")
+            return
 
 def beep(freq=880, ms=150):
     """Short cue meaning: Jarvis is listening, your turn to speak."""
@@ -310,7 +403,7 @@ def take_command(source):
         try:
             query = recognizer.recognize_google(audio, language=lang_code)
             log(f"[you] ({lang_code}) {query}")
-            return query.lower()
+            return normalize_hi(query.lower())
         except sr.UnknownValueError:
             continue  # try the next language
         except sr.RequestError:
@@ -355,15 +448,27 @@ def load_name():
 CONFIG_FILE = Path(__file__).resolve().parent / "jarvis_config.json"
 SEARCH_DIRS = ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"]
 
-APP_COMMANDS = {
+APP_COMMANDS = {  # direct launches (exe / URI)
     "command prompt": "cmd", "file explorer": "explorer", "google chrome": "chrome",
     "visual studio code": "code", "vs code": "code", "task manager": "taskmgr",
     "control panel": "control", "notepad": "notepad", "cmd": "cmd", "terminal": "cmd",
     "calculator": "calc", "calc": "calc", "paint": "mspaint", "chrome": "chrome",
     "browser": "chrome", "edge": "msedge", "firefox": "firefox", "explorer": "explorer",
     "files": "explorer", "settings": "ms-settings:", "word": "winword", "excel": "excel",
-    "powerpoint": "powerpnt", "vlc": "vlc", "spotify": "spotify", "whatsapp": "whatsapp",
-    "telegram": "telegram", "code": "code",
+    "powerpoint": "powerpnt", "vlc": "vlc", "code": "code",
+}
+
+APP_NAMES = {  # UWP / Store apps opened via Start Menu search (works for any installed app)
+    "3d viewer": "3D Viewer", "3d": "3D Viewer", "alarms": "Alarms & Clock", "alarm": "Alarms & Clock",
+    "clock": "Alarms & Clock", "calendar": "Calendar", "camera": "Camera", "copilot": "Copilot",
+    "cortana": "Cortana", "groove music": "Groove Music", "groove": "Groove Music",
+    "maps": "Maps", "map": "Maps", "mail": "Mail", "email": "Mail",
+    "microsoft store": "Microsoft Store", "store": "Microsoft Store", "photos": "Photos", "photo": "Photos",
+    "phone link": "Phone Link", "phone": "Phone Link", "spotify": "Spotify",
+    "sticky notes": "Sticky Notes", "sticky": "Sticky Notes", "voice recorder": "Sound Recorder",
+    "sound recorder": "Sound Recorder", "recorder": "Sound Recorder", "tips": "Tips",
+    "lively wallpaper": "Lively Wallpaper", "lively": "Lively Wallpaper",
+    "whatsapp": "WhatsApp", "telegram": "Telegram",
 }
 
 def load_config():
@@ -378,26 +483,54 @@ def save_config(cfg):
     except Exception as e:
         log(f"[config] save error: {e!r}")
 
+def _start_search(name):
+    """Open any installed app by typing its name into the Windows Start Menu."""
+    try:
+        pyautogui.press('win')
+        time.sleep(0.5)
+        pyautogui.write(name, interval=0.02)
+        time.sleep(0.7)
+        pyautogui.press('enter')
+        return True
+    except Exception as e:
+        log(f"[app] start search error: {e!r}")
+        return False
+
 def open_app(query, lang='en'):
     q = query.lower()
     matched = next((n for n in sorted(APP_COMMANDS, key=len, reverse=True) if n in q), None)
-    if not matched:
-        speak(STRINGS['en']['app_not_found'], lang)
+    if matched:
+        target = APP_COMMANDS[matched]
+        speak(STRINGS['en']['opening_app'].format(matched), lang)
+        try:
+            if sys.platform == "win32":
+                try:
+                    os.startfile(target)
+                except OSError:
+                    subprocess.Popen(f'start "" "{target}"', shell=True)
+            else:
+                subprocess.Popen(target, shell=True)
+            speak(STRINGS['en']['done'], lang)
+        except Exception as e:
+            log(f"[app] error: {e!r}")
+            speak(STRINGS['en']['app_error'].format(matched), lang)
         return
-    target = APP_COMMANDS[matched]
-    speak(STRINGS['en']['opening'].format(matched), lang)
-    try:
-        if sys.platform == "win32":
-            try:
-                os.startfile(target)
-            except OSError:
-                subprocess.Popen(f'start "" "{target}"', shell=True)
-        else:
-            subprocess.Popen(target, shell=True)
+    named = next((n for n in sorted(APP_NAMES, key=len, reverse=True) if n in q), None)
+    if named:
+        speak(STRINGS['en']['opening_app'].format(named), lang)
+        _start_search(APP_NAMES[named])
         speak(STRINGS['en']['done'], lang)
-    except Exception as e:
-        log(f"[app] error: {e!r}")
-        speak(STRINGS['en']['app_error'].format(matched), lang)
+        return
+    # generic: search whatever app name the user said
+    parts = re.split(r"\b(?:open|kholo|khol|launch|start)\b", q, 1)
+    name = parts[-1].strip() if len(parts) > 1 else q
+    name = " ".join(w for w in name.split() if w not in ("the", "app", "please", "my"))
+    if name:
+        speak(STRINGS['en']['opening_app'].format(name), lang)
+        _start_search(name)
+        speak(STRINGS['en']['done'], lang)
+    else:
+        speak(STRINGS['en']['app_not_found'], lang)
 
 def _clean_song(text):
     for noise in ["on youtube", "in youtube", "youtube", "the song", "song", "please", "for me"]:
@@ -509,6 +642,22 @@ def get_storage_info():
         lines.append(f"  {name:<12} {_fmt_size(sz)}")
     return lines
 
+def get_desktop():
+    """Real Desktop folder (handles OneDrive-redirected Desktop)."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+            val = os.path.expandvars(winreg.QueryValueEx(k, "Desktop")[0])
+            winreg.CloseKey(k)
+            p = Path(val)
+            if p.exists():
+                return p
+        except Exception:
+            pass
+    return Path.home() / "Desktop"
+
 def make_report(lang='en'):
     speak(STRINGS['en']['making_report'], lang)
     installed = get_installed_apps()
@@ -522,7 +671,7 @@ def make_report(lang='en'):
     lines += ["  " + a for a in running]
     lines += ["", "STORAGE USAGE:"]
     lines += ["  " + l for l in storage]
-    desktop = Path.home() / "Desktop"
+    desktop = get_desktop()
     desktop.mkdir(exist_ok=True)
     path = desktop / f"Jarvis_Report_{now:%Y%m%d_%H%M%S}.txt"
     try:
@@ -618,14 +767,95 @@ def delete_file(query, source, lang='en'):
                 log(f"[delete] retry error: {e2!r}")
                 speak(STRINGS['en']['delete_failed'], lang)
 
+# ================= IN-APP CONTROL (work inside opened apps) =================
+NUM_WORDS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+             "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11",
+             "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15", "sixteen": "16",
+             "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20"}
+
+def calculate(expr, lang='en'):
+    e = " " + expr.lower() + " "
+    for w, n in NUM_WORDS.items():
+        e = re.sub(r"\b" + w + r"\b", n, e)
+    for w, r in {"plus": "+", "minus": "-", "times": "*", "multiplied by": "*",
+                 "divided by": "/", "into": "*", "x": "*"}.items():
+        e = re.sub(r"\b" + re.escape(w) + r"\b", r, e)
+    e = re.sub(r"[^0-9+\-*/(). ]", "", e).strip()
+    if not e:
+        speak(STRINGS['en']['calc_error'], lang)
+        return
+    try:
+        result = eval(e, {"__builtins__": {}}, {})
+        speak(STRINGS['en']['calc_result'].format(expr.strip(), result), lang)
+    except Exception:
+        speak(STRINGS['en']['calc_error'], lang)
+
+def media_key(action, lang='en'):
+    keys = {"pause": "playpause", "resume": "playpause", "stop": "playpause",
+            "next": "nexttrack", "previous": "prevtrack"}
+    try:
+        pyautogui.press(keys.get(action, "playpause"))
+        speak(STRINGS['en']['media_done'], lang)
+    except Exception as e:
+        log(f"[media] {e!r}")
+
+def volume_control(action, lang='en'):
+    try:
+        if action == "up":
+            for _ in range(5):
+                pyautogui.press('volumeup')
+        elif action == "down":
+            for _ in range(5):
+                pyautogui.press('volumedown')
+        else:
+            pyautogui.press('volumemute')
+        speak(STRINGS['en']['media_done'], lang)
+    except Exception as e:
+        log(f"[volume] {e!r}")
+
+def close_window(lang='en'):
+    try:
+        pyautogui.hotkey('alt', 'f4')
+        speak(STRINGS['en']['closed'], lang)
+    except Exception as e:
+        log(f"[close] {e!r}")
+
+def type_note(text, lang='en'):
+    try:
+        _start_search("Sticky Notes")
+        time.sleep(1.0)
+        pyautogui.hotkey('ctrl', 'n')
+        time.sleep(0.4)
+        pyautogui.write(text, interval=0.02)
+        speak(STRINGS['en']['note_done'], lang)
+    except Exception as e:
+        log(f"[note] {e!r}")
+
 def process_query(query, source=None):
     """Handle one command with spoken feedback. Returns False to stop Jarvis."""
     query = query.replace("you tube", "youtube")
     lang = 'fr' if any(w in query for w in ["heure", "date", "musique", "ouvre", "extinction", "redémarrage"]) else 'en'
     s = STRINGS[lang]
 
-    # --- Step 2 commands (checked first) ---
-    if "favourite song is" in query or "favorite song is" in query:
+    # --- in-app control (checked first) ---
+    if any(w in query for w in ["pause", "resume", "next song", "previous song", "next track",
+                                  "previous track", "stop music", "pause music", "gaana band", "gana band"]):
+        action = "next" if "next" in query else "previous" if "previous" in query else "pause"
+        media_key(action, lang)
+    elif any(w in query for w in ["volume up", "volume down", "volume badhao", "volume kam", "mute",
+                                    "unmute", "sound up", "sound down", "awaaz badhao", "awaaz kam"]):
+        action = "up" if ("up" in query or "badhao" in query) else "down" if ("down" in query or "kam" in query) else "mute"
+        volume_control(action, lang)
+    elif any(w in query for w in ["calculate", "kitna hota", "hisab", "how much is"]):
+        expr = re.split(r"\b(?:calculate|kitna hota hai|kitna hota|hisab|how much is)\b", query, 1)[-1]
+        calculate(expr, lang)
+    elif any(w in query for w in ["close this", "close window", "close app", "close it", "band karo", "isko band"]):
+        close_window(lang)
+    elif any(w in query for w in ["write note", "note likho", "take note", "sticky note"]):
+        text = re.split(r"\b(?:write note|note likho|take note|sticky note)\b", query, 1)[-1].strip()
+        type_note(text, lang)
+    # --- Step 2 commands ---
+    elif "favourite song is" in query or "favorite song is" in query:
         song = re.split(r"(?:favourite song is|favorite song is)", query, 1)[-1]
         set_favourite(_clean_song(song), lang)
     elif ("my favourite song" in query or "my favorite song" in query) and "play" in query:
@@ -644,7 +874,11 @@ def process_query(query, source=None):
         make_report(lang)
     elif any(w in query for w in ["delete", "remove file", "file delete", "file remove"]):
         delete_file(query, source, lang)
-    elif any(w in query for w in ["open", "kholo", "launch", "start"]) and any(n in query for n in APP_COMMANDS):
+    elif query.strip() in ("open youtube", "youtube kholo", "ouvre youtube"):
+        speak(s['opening'].format("YouTube"), lang); wb.open("youtube.com"); speak(s['done'], lang)
+    elif query.strip() in ("open google", "google kholo", "ouvre google"):
+        speak(s['opening'].format("Google"), lang); wb.open("google.com"); speak(s['done'], lang)
+    elif any(w in query for w in ["open", "kholo", "khol", "launch", "start"]):
         open_app(query, lang)
     # --- original commands ---
     elif any(w in query for w in ["heure", "time"]):
@@ -655,14 +889,6 @@ def process_query(query, source=None):
         wiki_search(query.replace("wikipedia", "").strip(), lang)
     elif any(w in query for w in ["musique", "music"]):
         music_player(query, lang)
-    elif any(w in query for w in ["ouvre youtube", "open youtube"]):
-        speak(s['opening'].format("YouTube"), lang)
-        wb.open("youtube.com")
-        speak(s['done'], lang)
-    elif any(w in query for w in ["ouvre google", "open google"]):
-        speak(s['opening'].format("Google"), lang)
-        wb.open("google.com")
-        speak(s['done'], lang)
     elif any(w in query for w in ["capture", "screenshot"]):
         speak(s['taking_screenshot'], lang)
         take_screenshot(lang)
@@ -674,7 +900,7 @@ def process_query(query, source=None):
         speak(s['restart'], lang)
         os.system("systemctl reboot" if sys.platform != "win32" else "shutdown /r /f /t 1")
         return False
-    elif any(w in query for w in ["repos", "offline", "exit"]):
+    elif any(w in query for w in ["offline", "exit", "quit"]):
         speak(s['offline'], lang)
         return False
     else:
@@ -682,11 +908,17 @@ def process_query(query, source=None):
     return True
 
 def listen_loop(source):
-    """Continuous listening on an already-open microphone. Returns False to stop."""
+    """Wake-word listening: 'OK Jarvis' activates, 'quiet' stops speech, 'offline' exits."""
+    global _pending
     timeouts = 0
     hinted = False
+    active_until = 0.0
     while True:
-        query = take_command(source)
+        if _pending:  # a command captured while Jarvis was talking (barge-in)
+            query = _pending
+            _pending = None
+        else:
+            query = take_command(source)
         if not query:
             timeouts += 1
             if timeouts >= 5 and not hinted:
@@ -694,8 +926,28 @@ def listen_loop(source):
                 hinted = True
             continue
         timeouts = 0
+        if is_quiet(query):  # stop talking, keep listening (no wake word needed)
+            speak(STRINGS['en']['quiet_ok'])
+            continue
+        if is_offline(query):  # only an explicit offline/exit stops Jarvis
+            speak(STRINGS['en']['offline'])
+            return False
+        if REQUIRE_WAKE_WORD:
+            if has_wake(query):
+                active_until = time.time() + ACTIVE_WINDOW
+                cmd = strip_wake(query)
+                if not cmd:
+                    speak(STRINGS['en']['yes_listening'])
+                    continue
+                query = cmd
+            elif time.time() < active_until:
+                pass  # inside the active window: accept a direct command
+            else:
+                log(f"[mic] (no wake word, ignored) {query}")
+                continue
         if not process_query(query, source):
             return False
+        active_until = time.time() + ACTIVE_WINDOW
         beep()  # your turn again
 
 def main():
@@ -704,6 +956,8 @@ def main():
     while True:
         try:
             with sr.Microphone() as source:
+                global _mic_source
+                _mic_source = source
                 setup_mic(source)
                 if not greeted:
                     wish_me('en')
