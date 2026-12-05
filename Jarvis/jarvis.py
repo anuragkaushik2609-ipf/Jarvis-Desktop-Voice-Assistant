@@ -149,7 +149,7 @@ STRINGS = {
         'restart': "Restarting system!",
         'offline': "Going offline. Have a good day!",
         'calibrating': "Setting up my ears. Please stay quiet for a moment.",
-        'ready': "Ready! Speak after the beep.",
+        'ready': "Ready! Say OK Jarvis, then your command. Say quiet to stop me, or offline to sleep.",
         'opening': "Opening {}.",
         'taking_screenshot': "Taking a screenshot.",
         'done': "Done.",
