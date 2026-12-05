@@ -187,7 +187,12 @@ STRINGS = {
         'media_done': "Done.",
         'closed': "Closed the window.",
         'note_done': "I wrote that in Sticky Notes.",
-        'opening_app': "Opening {}."
+        'opening_app': "Opening {}.",
+        'ai_quota': "I've used up my free AI quota for now, but I can still do your normal commands.",
+        'ai_setup': "I don't know that yet. Add a free Groq API key in the dot env file to make me smarter.",
+        'confirm_shutdown': "Are you sure you want to shut down the computer? Say yes or no.",
+        'confirm_restart': "Are you sure you want to restart the computer? Say yes or no.",
+        'cancelled': "Okay, cancelled."
     }
 }
 
@@ -843,6 +848,155 @@ def type_note(text, lang='en'):
     except Exception as e:
         log(f"[note] {e!r}")
 
+# ================= STEP 3: GROQ AI (free, quota-smart fallback) =================
+# Local commands above run WITHOUT any API. Groq is called only when a command
+# is not understood locally, or for open conversation. Key lives in .env (git-ignored).
+def _load_env():
+    cfg = {}
+    try:
+        for line in (Path(__file__).resolve().parent / ".env").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            cfg[k.strip()] = v.strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return cfg
+
+_ENV = _load_env()
+GROQ_API_KEY = _ENV.get("GROQ_API_KEY") or os.environ.get("GROQ_API_KEY", "")
+GROQ_MODEL = _ENV.get("GROQ_MODEL") or os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
+
+GROQ_SYSTEM_PROMPT = (
+    "You are Jarvis, a Windows desktop voice assistant. The user speaks English, Hindi or Hinglish. "
+    "Understand the request and reply with ONLY a JSON object, no other text.\n"
+    "For a computer command use one of these actions:\n"
+    '{"action":"open_app","args":{"app":"name"}}\n'
+    '{"action":"play_youtube","args":{"song":"name"}}\n'
+    '{"action":"play_favourite","args":{}}\n'
+    '{"action":"set_favourite","args":{"song":"name"}}\n'
+    '{"action":"make_report","args":{}} (installed/running apps, storage list)\n'
+    '{"action":"delete_file","args":{"name":"file name"}}\n'
+    '{"action":"calculate","args":{"expr":"5+3*2"}}\n'
+    '{"action":"media","args":{"key":"pause|next|previous"}}\n'
+    '{"action":"volume","args":{"key":"up|down|mute"}}\n'
+    '{"action":"close_window","args":{}}\n'
+    '{"action":"type_note","args":{"text":"note"}}\n'
+    '{"action":"get_time","args":{}}\n'
+    '{"action":"get_date","args":{}}\n'
+    '{"action":"screenshot","args":{}}\n'
+    '{"action":"wikipedia","args":{"topic":"topic"}}\n'
+    '{"action":"open_website","args":{"url":"domain"}}\n'
+    '{"action":"shutdown","args":{}}\n'
+    '{"action":"restart","args":{}}\n'
+    '{"action":"standby","args":{}}\n'
+    '{"action":"offline","args":{}}\n'
+    "For a question or conversation answer briefly (1-2 sentences): "
+    '{"action":"reply","args":{},"say":"short answer"}\n'
+    "You may add a short say acknowledgment (under 12 words) to any command. "
+    "Never invent actions outside this list. If unsure or unsafe, use reply."
+)
+
+def groq_ask(query):
+    """Ask Groq to interpret a command / answer a question. Returns a dict or None."""
+    if not GROQ_API_KEY or requests is None:
+        return None
+    try:
+        resp = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": "Bearer " + GROQ_API_KEY, "Content-Type": "application/json"},
+            json={"model": GROQ_MODEL,
+                  "messages": [{"role": "system", "content": GROQ_SYSTEM_PROMPT},
+                               {"role": "user", "content": query}],
+                  "temperature": 0.2, "max_tokens": 300},
+            timeout=15)
+        if resp.status_code == 429:
+            log("[groq] rate limited (daily quota)")
+            speak(STRINGS['en']['ai_quota'])
+            return None
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"].strip()
+        m = re.search(r"\{.*\}", content, re.DOTALL)
+        if m:
+            try:
+                return json.loads(m.group())
+            except Exception:
+                pass
+        return {"action": "reply", "say": content}
+    except Exception as e:
+        log(f"[groq] error: {e!r}")
+        return None
+
+def _confirm(source, question, lang='en'):
+    speak(question, lang)
+    return _is_yes(take_command(source, prompt=True))
+
+def execute_ai_action(parsed, source, lang='en'):
+    """Run the action Groq chose. Returns False if Jarvis should stop."""
+    action = str(parsed.get("action", "reply")).lower()
+    args = parsed.get("args") or {}
+    say = parsed.get("say", "")
+    if say and action != "reply":
+        speak(say, lang)
+    if action == "reply":
+        speak(say or "I'm not sure about that.", lang)
+    elif action == "open_app":
+        open_app("open " + str(args.get("app", "")), lang)
+    elif action == "play_youtube":
+        play_youtube(str(args.get("song", "")), lang)
+    elif action == "play_favourite":
+        play_favourite(lang)
+    elif action == "set_favourite":
+        set_favourite(str(args.get("song", "")), lang)
+    elif action == "make_report":
+        make_report(lang)
+    elif action == "delete_file":
+        delete_file("delete " + str(args.get("name", "")), source, lang)
+    elif action == "calculate":
+        calculate(str(args.get("expr", "")), lang)
+    elif action == "media":
+        media_key(str(args.get("key", "pause")), lang)
+    elif action == "volume":
+        volume_control(str(args.get("key", "mute")), lang)
+    elif action == "close_window":
+        close_window(lang)
+    elif action == "type_note":
+        type_note(str(args.get("text", "")), lang)
+    elif action == "get_time":
+        get_time(lang)
+    elif action == "get_date":
+        get_date(lang)
+    elif action == "screenshot":
+        take_screenshot(lang)
+    elif action == "wikipedia":
+        wiki_search(str(args.get("topic", "")), lang)
+    elif action == "open_website":
+        url = str(args.get("url", ""))
+        if url:
+            speak(STRINGS['en']['opening'].format(url), lang)
+            wb.open(url if "://" in url else "https://" + url)
+    elif action == "shutdown":
+        if _confirm(source, STRINGS['en']['confirm_shutdown'], lang):
+            speak(STRINGS['en']['shutdown'], lang)
+            os.system("systemctl poweroff" if sys.platform != "win32" else "shutdown /s /f /t 1")
+            return False
+        speak(STRINGS['en']['cancelled'], lang)
+    elif action == "restart":
+        if _confirm(source, STRINGS['en']['confirm_restart'], lang):
+            speak(STRINGS['en']['restart'], lang)
+            os.system("systemctl reboot" if sys.platform != "win32" else "shutdown /r /f /t 1")
+            return False
+        speak(STRINGS['en']['cancelled'], lang)
+    elif action == "standby":
+        speak(STRINGS['en']['standby_ok'], lang)
+    elif action == "offline":
+        speak(STRINGS['en']['offline'], lang)
+        return False
+    else:
+        speak(say or STRINGS['en']['unknown'], lang)
+    return True
+
 def process_query(query, source=None):
     """Handle one command with spoken feedback. Returns False to stop Jarvis."""
     query = query.replace("you tube", "youtube")
@@ -905,18 +1059,39 @@ def process_query(query, source=None):
         speak(s['taking_screenshot'], lang)
         take_screenshot(lang)
     elif "extinction" in query or "shutdown" in query:
-        speak(s['shutdown'], lang)
-        os.system("systemctl poweroff" if sys.platform != "win32" else "shutdown /s /f /t 1")
-        return False
+        if _confirm(source, STRINGS['en']['confirm_shutdown'], lang):
+            speak(s['shutdown'], lang)
+            os.system("systemctl poweroff" if sys.platform != "win32" else "shutdown /s /f /t 1")
+            return False
+        speak(STRINGS['en']['cancelled'], lang)
     elif "redémarrage" in query or "restart" in query:
-        speak(s['restart'], lang)
-        os.system("systemctl reboot" if sys.platform != "win32" else "shutdown /r /f /t 1")
-        return False
+        if _confirm(source, STRINGS['en']['confirm_restart'], lang):
+            speak(s['restart'], lang)
+            os.system("systemctl reboot" if sys.platform != "win32" else "shutdown /r /f /t 1")
+            return False
+        speak(STRINGS['en']['cancelled'], lang)
     elif any(w in query for w in ["offline"]):
         speak(s['offline'], lang)
         return False
+    elif "joke" in query:
+        try:
+            speak(pyjokes.get_joke(), lang)
+        except Exception:
+            speak("Why do programmers prefer dark mode? Because light attracts bugs!", lang)
+    elif any(w in query for w in ["how are you", "kaise ho", "kaisa hai"]):
+        speak("I'm doing great, ready to help!", lang)
+    elif any(w in query for w in ["who are you", "your name", "tum kaun", "tumhara naam"]):
+        speak("I'm " + load_name() + ", your desktop voice assistant.", lang)
+    elif any(w in query for w in ["thank you", "thanks", "shukriya", "dhanyavad"]):
+        speak("You're welcome!", lang)
     else:
-        speak(s['unknown'], lang)
+        parsed = groq_ask(query)
+        if parsed is not None:
+            return execute_ai_action(parsed, source, lang)
+        if not GROQ_API_KEY:
+            speak(STRINGS['en']['ai_setup'], lang)
+        else:
+            speak(s['unknown'], lang)
     return True
 
 def listen_loop(source):

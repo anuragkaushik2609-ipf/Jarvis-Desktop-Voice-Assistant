@@ -62,7 +62,34 @@ after that you can give commands directly. English, Hindi and Hinglish all work.
 | `open youtube` / `open google` | Opens the site |
 | `exit` / `offline` | Stops Jarvis |
 
-> ⚠️ `shutdown` / `restart` really power off / reboot the PC. File delete always asks for confirmation and uses the Recycle Bin, so nothing is lost permanently.
+> ⚠️ `shutdown` / `restart` now ask "are you sure? say yes or no" first. File delete always asks for confirmation and uses the Recycle Bin, so nothing is lost permanently.
+
+## 🧠 Groq AI — free, natural language (Step 3)
+
+Jarvis understands **English, Hindi and Hinglish** naturally using Groq's free AI. It is
+**quota-smart**: all the normal commands above run locally with **zero API calls**; Groq is
+only called when a command isn't understood locally or you ask a question / chat.
+
+**Free model used:** `openai/gpt-oss-20b` (fast, completely free, no credit card). Free tier is
+about **1,000 requests/day** — plenty, since most commands never touch the API.
+
+### Setup (one time)
+1. Go to **[console.groq.com/keys](https://console.groq.com/keys)** and sign in (Google/GitHub).
+2. Click **Create API Key**, copy it (starts with `gsk_...`).
+3. In the `Jarvis` folder, copy `.env.example` to a new file named **`.env`** and paste your key:
+   ```
+   GROQ_API_KEY=gsk_your_key_here
+   GROQ_MODEL=openai/gpt-oss-20b
+   ```
+4. Run Jarvis. The key stays only on your PC — `.env` is git-ignored and never uploaded.
+
+Now you can say things like:
+- `jarvis notepad kholo aur cmd bhi` (Hinglish, multi-step)
+- `jarvis bhai mausam kaisa hai` / `jarvis tell me a fun fact`
+- `jarvis meri favourite song bajao`
+- `jarvis 12 guna 8 kitna hota hai`
+
+Without a key, Jarvis still does every local command; it just can't do open-ended AI chat.
 
 ## 📌 Key Advantages
 
