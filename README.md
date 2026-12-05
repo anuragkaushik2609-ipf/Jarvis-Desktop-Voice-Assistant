@@ -32,9 +32,10 @@ Jarvis is now more powerful and bilingual! Some of its key features include:
 after that you can give commands directly. English, Hindi and Hinglish all work.
 
 **Control words (no wake word needed):**
-- **"quiet"** / "chup" → Jarvis stops talking mid-sentence and listens to you
-- **"offline"** → Jarvis goes to sleep (only this word stops it — no accidental exits)
-- While Jarvis is talking, just speak — it stops and takes your new command (change/cancel mid-task)
+- **"quiet"** / "chup" → Jarvis stops talking and listens to you
+- **"quit"** / "exit" → Jarvis **pauses** (stops listening) but stays running — say "OK Jarvis" to wake it again
+- **"offline"** → the only word that fully shuts Jarvis down
+- While Jarvis is speaking a long answer, just speak — it stops and takes your new command (change/cancel mid-task)
 
 | Say | What happens |
 |---|---|

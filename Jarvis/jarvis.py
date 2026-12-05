@@ -89,7 +89,8 @@ REQUIRE_WAKE_WORD = True
 ACTIVE_WINDOW = 20  # seconds after a wake word where direct commands are accepted
 WAKE_WORDS = ["jarvis", "jarvish", "jarves", "jarvisu", "jervis", "jarbis", "service"]
 QUIET_WORDS = ["quiet", "chup", "chup ho", "stop talking", "ruko", "ruk jao", "shant", "quiet jarvis"]
-OFFLINE_WORDS = ["offline", "go offline", "off line", "exit", "quit"]
+OFFLINE_WORDS = ["offline", "go offline", "off line"]
+STANDBY_WORDS = ["quit", "exit", "stop listening", "so jao", "sleep", "standby", "quit jarvis"]
 
 # BASIC LANGUAGE STRINGS
 STRINGS = {
@@ -149,7 +150,7 @@ STRINGS = {
         'restart': "Restarting system!",
         'offline': "Going offline. Have a good day!",
         'calibrating': "Setting up my ears. Please stay quiet for a moment.",
-        'ready': "Ready! Say OK Jarvis, then your command. Say quiet to stop me, or offline to sleep.",
+        'ready': "Ready! Say OK Jarvis, then your command. Say quiet to stop me, quit to pause, or offline to shut down.",
         'opening': "Opening {}.",
         'taking_screenshot': "Taking a screenshot.",
         'done': "Done.",
@@ -180,6 +181,7 @@ STRINGS = {
         'no_trash_lib': "The delete tool isn't installed. Run: pip install send2trash.",
         'yes_listening': "Yes? I'm listening.",
         'quiet_ok': "Okay, I'll be quiet.",
+        'standby_ok': "Okay, I'll stop listening. Say OK Jarvis when you need me.",
         'calc_result': "{} equals {}.",
         'calc_error': "I couldn't calculate that.",
         'media_done': "Done.",
@@ -229,6 +231,10 @@ def is_quiet(query):
 def is_offline(query):
     q = strip_wake(query).strip()
     return q in OFFLINE_WORDS
+
+def is_standby(query):
+    q = strip_wake(query).strip()
+    return q in STANDBY_WORDS
 
 _mic_source = None   # set when the microphone opens; used for speech interruption
 _pending = None      # a command captured while Jarvis was talking (barge-in)
@@ -284,7 +290,7 @@ def _check_interrupt():
         return False
     try:
         _drain_mic(_mic_source)
-        audio = recognizer.listen(_mic_source, timeout=0.6, phrase_time_limit=3)
+        audio = recognizer.listen(_mic_source, timeout=0.3, phrase_time_limit=3)
     except Exception:
         return False
     try:
@@ -305,7 +311,7 @@ def speak(text, lang='en'):
         return
     # Long text is spoken sentence-by-sentence so the user can interrupt
     # ("quiet" to stop, or a new command to change the task mid-way).
-    parts = re.split(r'(?<=[.!?])\s+', text) if (len(text) > 80 and _mic_source is not None) else [text]
+    parts = re.split(r'(?<=[.!?])\s+', text) if (len(text) > 250 and _mic_source is not None) else [text]
     for i, part in enumerate(parts):
         if not part.strip():
             continue
@@ -900,7 +906,7 @@ def process_query(query, source=None):
         speak(s['restart'], lang)
         os.system("systemctl reboot" if sys.platform != "win32" else "shutdown /r /f /t 1")
         return False
-    elif any(w in query for w in ["offline", "exit", "quit"]):
+    elif any(w in query for w in ["offline"]):
         speak(s['offline'], lang)
         return False
     else:
@@ -929,7 +935,11 @@ def listen_loop(source):
         if is_quiet(query):  # stop talking, keep listening (no wake word needed)
             speak(STRINGS['en']['quiet_ok'])
             continue
-        if is_offline(query):  # only an explicit offline/exit stops Jarvis
+        if is_standby(query):  # quit/exit: stop listening but stay alive
+            active_until = 0.0
+            speak(STRINGS['en']['standby_ok'])
+            continue
+        if is_offline(query):  # only 'offline' fully stops Jarvis
             speak(STRINGS['en']['offline'])
             return False
         if REQUIRE_WAKE_WORD:
