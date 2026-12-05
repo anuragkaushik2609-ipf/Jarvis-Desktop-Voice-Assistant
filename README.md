@@ -59,8 +59,9 @@ after that you can give commands directly. English, Hindi and Hinglish all work.
 | `how much storage is used` / `kaun sa app khola hai` | Same system report |
 | `delete notes.txt` / `notes file delete karo` | Finds the file, **asks yes/no**, then moves it to the Recycle Bin (safe). Asks to retry if it's locked |
 | `time` / `date` / `screenshot` / `wikipedia <topic>` | Classic helpers |
-| `open youtube` / `open google` | Opens the site |
-| `exit` / `offline` | Stops Jarvis |
+| `open youtube` / `open google` / `open gmail` | Opens the site in your browser |
+| `quit` / `exit` / `so jao` | Pauses listening (stays running, silent) — say "OK Jarvis" to wake |
+| `offline` | The only word that fully stops Jarvis |
 
 > ⚠️ `shutdown` / `restart` now ask "are you sure? say yes or no" first. File delete always asks for confirmation and uses the Recycle Bin, so nothing is lost permanently.
 
@@ -89,7 +90,35 @@ Now you can say things like:
 - `jarvis meri favourite song bajao`
 - `jarvis 12 guna 8 kitna hota hai`
 
-Without a key, Jarvis still does every local command; it just can't do open-ended AI chat.
+**Natural requests are understood, not searched.** If you ask *"can you open YouTube for me?"*
+or *"kya tum mere liye YouTube khol sakte ho?"*, Jarvis answers **"Haan…"** and actually opens
+YouTube in your browser — it no longer types your sentence into Windows/Google search.
+Sites like YouTube, Google, Gmail, Instagram, Amazon, etc. always open in the browser.
+
+Without a key, Jarvis still does every local command (and opens websites); it just can't do
+open-ended AI chat.
+
+## 🔊 Voice — clear male Hindi + English (free)
+
+Jarvis speaks with **free Microsoft neural voices** (via `edge-tts`): a natural **male** voice
+that reads **Hindi (Devanagari)** clearly and Indian-English smoothly — no more robotic,
+hard-to-understand Hindi.
+
+- Hindi reply → `hi-IN-MadhurNeural` (male)
+- English / Hinglish reply → `en-IN-PrabhatNeural` (male)
+
+Needs internet for the neural voice. If it's unavailable, Jarvis automatically falls back to
+the built-in offline Windows voice, so it never goes silent. You can change the voice in
+`Jarvis/.env`:
+
+```
+TTS_ENGINE=edge                 # edge (neural) or pyttsx3 (offline only)
+JARVIS_VOICE_EN=en-IN-PrabhatNeural
+JARVIS_VOICE_HI=hi-IN-MadhurNeural
+JARVIS_VOICE_RATE=+0%           # e.g. +10% faster, -10% slower
+```
+
+> Install the new voice dependency once: `.venv\Scripts\python.exe -m pip install -r requirements.txt`
 
 ## 📌 Key Advantages
 

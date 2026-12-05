@@ -10,6 +10,8 @@ import subprocess
 import sys
 import traceback
 import time
+import asyncio
+import tempfile
 import webbrowser as wb
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -77,6 +79,11 @@ try:
 except Exception:
     send2trash = None
 
+try:
+    import edge_tts  # free Microsoft neural voices (clear male Hindi + English)
+except Exception:
+    edge_tts = None
+
 # AUDIO SETTINGS
 STT_LANGUAGES = ["en-IN", "hi-IN"]  # English first, Hindi fallback (Hinglish supported)
 ENERGY_SENSITIVITY = 0.6  # lower = more sensitive to soft speech (0.5 - 1.0)
@@ -89,8 +96,9 @@ REQUIRE_WAKE_WORD = True
 ACTIVE_WINDOW = 20  # seconds after a wake word where direct commands are accepted
 WAKE_WORDS = ["jarvis", "jarvish", "jarves", "jarvisu", "jervis", "jarbis", "service"]
 QUIET_WORDS = ["quiet", "chup", "chup ho", "stop talking", "ruko", "ruk jao", "shant", "quiet jarvis"]
-OFFLINE_WORDS = ["offline", "go offline", "off line"]
-STANDBY_WORDS = ["quit", "exit", "stop listening", "so jao", "sleep", "standby", "quit jarvis"]
+OFFLINE_WORDS = ["offline", "go offline", "off line", "offline ho ja", "band ho ja offline"]
+STANDBY_WORDS = ["quit", "exit", "stop listening", "so jao", "so ja", "sleep", "sleep now",
+                 "standby", "standby mode", "quit jarvis", "quit karo", "quit please", "exit please"]
 
 # BASIC LANGUAGE STRINGS
 STRINGS = {
@@ -235,14 +243,24 @@ def is_quiet(query):
 
 def is_offline(query):
     q = strip_wake(query).strip()
-    return q in OFFLINE_WORDS
+    return any(q == w or q.startswith(w + " ") or q.endswith(" " + w) for w in OFFLINE_WORDS)
 
 def is_standby(query):
     q = strip_wake(query).strip()
-    return q in STANDBY_WORDS
+    return any(q == w or q.startswith(w + " ") or q.endswith(" " + w) for w in STANDBY_WORDS)
+
+# Natural-language request / capability question -> let the AI brain understand it
+REQUEST_MARKERS = ["can you", "could you", "would you", "will you", "can u", "could u",
+                   "will u", "would u", "kya tum", "kya aap", "kya app", "kar sakte",
+                   "kar sakti", "sakte ho", "sakti ho", "karoge", "karogi",
+                   "tum mere liye", "mere liye", "?"]
+
+def _is_request(q):
+    return any(m in q for m in REQUEST_MARKERS)
 
 _mic_source = None   # set when the microphone opens; used for speech interruption
 _pending = None      # a command captured while Jarvis was talking (barge-in)
+_force_standby = False  # set when the AI chooses 'standby' so the loop stays silent
 
 # TTS: a fresh engine per utterance. Windows SAPI5 has a known bug where
 # consecutive runAndWait() calls on one engine silently skip speech
@@ -255,14 +273,21 @@ def _scan_voices(eng):
     if _voices_scanned:
         return
     voices = eng.getProperty('voices')
+    en_candidates = []
     for voice in voices:
         v_lang = str(voice.languages).lower()
-        if "fr-fr" in v_lang or "french" in voice.name.lower():
+        nm = voice.name.lower()
+        if "fr-fr" in v_lang or "french" in nm:
             VOICE_MAP['fr'] = voice.id
-        if "en-us" in v_lang or "english" in voice.name.lower():
-            VOICE_MAP['en'] = voice.id
+        if "en" in v_lang or "english" in nm:
+            en_candidates.append(voice)
+    male = [v for v in en_candidates if any(m in v.name.lower() for m in
+            ("david", "guy", "prabhat", "madhur", "hemant", "male", "mark", "george", "james"))]
+    pick = (male or en_candidates)
+    if pick:
+        VOICE_MAP['en'] = pick[0].id
     _voices_scanned = True
-    log(f"[tts] {len(voices)} voices found")
+    log(f"[tts] {len(voices)} voices found (fallback male: {bool(male)})")
 
 # One recognizer for the whole session: its noise threshold stays calibrated
 # and keeps adapting, instead of resetting on every command.
@@ -274,10 +299,62 @@ recognizer.dynamic_energy_adjustment_ratio = 1.2
 recognizer.operation_timeout = 5  # seconds; prevents endless hangs on slow network
 
 # CORE FUNCTIONS
+def _has_devanagari(text):
+    return any('\u0900' <= ch <= '\u097F' for ch in text)
+
+def _play_mp3(path):
+    """Play an MP3 on Windows via the built-in MCI interface (no extra dependency)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        winmm = ctypes.windll.winmm
+        alias = "jarvis_tts"
+        winmm.mciSendStringW(f'close {alias}', None, 0, 0)
+        r = winmm.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}', None, 0, 0)
+        if r != 0:
+            log(f"[tts] mci open failed ({r})")
+            return False
+        winmm.mciSendStringW(f'play {alias} wait', None, 0, 0)
+        winmm.mciSendStringW(f'close {alias}', None, 0, 0)
+        return True
+    except Exception as e:
+        log(f"[tts] mci error: {e!r}")
+        return False
+
+def _edge_say(text, voice):
+    """Synthesize with a free neural voice and play it. Returns False to fall back."""
+    if edge_tts is None:
+        return False
+    path = None
+    try:
+        fd, path = tempfile.mkstemp(suffix=".mp3", prefix="jarvis_")
+        os.close(fd)
+        comm = edge_tts.Communicate(text, voice, rate=EDGE_RATE,
+                                    connect_timeout=8, receive_timeout=15)
+        asyncio.run(asyncio.wait_for(comm.save(path), timeout=20))
+        if os.path.getsize(path) == 0:
+            return False
+        return _play_mp3(path)
+    except Exception as e:
+        log(f"[tts] edge error: {e!r}")
+        return False
+    finally:
+        if path:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+
 def _say_once(text, lang='en'):
+    # Primary: free Microsoft neural voice (clear male Hindi + English). Needs internet.
+    voice = EDGE_VOICE_HI if _has_devanagari(text) else EDGE_VOICE_EN
+    if TTS_ENGINE != "pyttsx3" and _edge_say(text, voice):
+        return
+    # Fallback: local Windows SAPI voice (works offline).
     try:
         eng = pyttsx3.init()
-        eng.setProperty('rate', 170)
+        eng.setProperty('rate', 175)
         eng.setProperty('volume', 1)
         _scan_voices(eng)
         if VOICE_MAP.get(lang):
@@ -488,6 +565,17 @@ APP_NAMES = {  # UWP / Store apps opened via Start Menu search (works for any in
     "whatsapp": "WhatsApp", "telegram": "Telegram",
 }
 
+WEBSITES = {  # opened in the browser (not Start-search)
+    "youtube": "https://www.youtube.com", "google": "https://www.google.com",
+    "gmail": "https://mail.google.com", "facebook": "https://www.facebook.com",
+    "instagram": "https://www.instagram.com", "twitter": "https://twitter.com",
+    "reddit": "https://www.reddit.com", "amazon": "https://www.amazon.in",
+    "flipkart": "https://www.flipkart.com", "github": "https://github.com",
+    "stackoverflow": "https://stackoverflow.com", "wikipedia": "https://www.wikipedia.org",
+    "chatgpt": "https://chat.openai.com", "linkedin": "https://www.linkedin.com",
+    "whatsapp web": "https://web.whatsapp.com", "netflix": "https://www.netflix.com",
+}
+
 def load_config():
     try:
         return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -531,6 +619,12 @@ def open_app(query, lang='en'):
         except Exception as e:
             log(f"[app] error: {e!r}")
             speak(STRINGS['en']['app_error'].format(matched), lang)
+        return
+    site = next((n for n in sorted(WEBSITES, key=len, reverse=True) if n in q), None)
+    if site:
+        speak(STRINGS['en']['opening'].format(site), lang)
+        wb.open(WEBSITES[site])
+        speak(STRINGS['en']['done'], lang)
         return
     named = next((n for n in sorted(APP_NAMES, key=len, reverse=True) if n in q), None)
     if named:
@@ -868,6 +962,12 @@ _ENV = _load_env()
 GROQ_API_KEY = _ENV.get("GROQ_API_KEY") or os.environ.get("GROQ_API_KEY", "")
 GROQ_MODEL = _ENV.get("GROQ_MODEL") or os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
 
+# Voice: free Microsoft neural voices via edge-tts (male, clear Hindi + English).
+TTS_ENGINE = (_ENV.get("TTS_ENGINE") or os.environ.get("TTS_ENGINE", "edge")).lower()
+EDGE_VOICE_EN = _ENV.get("JARVIS_VOICE_EN") or os.environ.get("JARVIS_VOICE_EN", "en-IN-PrabhatNeural")
+EDGE_VOICE_HI = _ENV.get("JARVIS_VOICE_HI") or os.environ.get("JARVIS_VOICE_HI", "hi-IN-MadhurNeural")
+EDGE_RATE = _ENV.get("JARVIS_VOICE_RATE") or os.environ.get("JARVIS_VOICE_RATE", "+0%")
+
 GROQ_SYSTEM_PROMPT = (
     "You are Jarvis, a Windows desktop voice assistant. The user speaks English, Hindi or Hinglish. "
     "Understand the request and reply with ONLY a JSON object, no other text.\n"
@@ -894,6 +994,12 @@ GROQ_SYSTEM_PROMPT = (
     '{"action":"offline","args":{}}\n'
     "For a question or conversation answer briefly (1-2 sentences): "
     '{"action":"reply","args":{},"say":"short answer"}\n'
+    "For websites like YouTube, Google, Gmail, use open_website with the domain "
+    "(e.g. youtube.com). Do NOT use open_app for websites.\n"
+    "If the user asks whether you CAN do something (can you / kya tum ... kar sakte ho), "
+    "actually perform it and confirm briefly, e.g. say \"Haan, YouTube khol raha hoon\".\n"
+    "Reply in the SAME language and script the user used: Hindi in Devanagari if they spoke "
+    "Hindi, otherwise Hinglish or English. Keep replies short, warm and natural.\n"
     "You may add a short say acknowledgment (under 12 words) to any command. "
     "Never invent actions outside this list. If unsure or unsafe, use reply."
 )
@@ -989,6 +1095,8 @@ def execute_ai_action(parsed, source, lang='en'):
             return False
         speak(STRINGS['en']['cancelled'], lang)
     elif action == "standby":
+        global _force_standby
+        _force_standby = True
         speak(STRINGS['en']['standby_ok'], lang)
     elif action == "offline":
         speak(STRINGS['en']['offline'], lang)
@@ -1002,6 +1110,12 @@ def process_query(query, source=None):
     query = query.replace("you tube", "youtube")
     lang = 'fr' if any(w in query for w in ["heure", "date", "musique", "ouvre", "extinction", "redémarrage"]) else 'en'
     s = STRINGS[lang]
+
+    # Natural-language requests / capability questions -> AI brain understands + acknowledges.
+    if GROQ_API_KEY and _is_request(query):
+        parsed = groq_ask(query)
+        if parsed is not None:
+            return execute_ai_action(parsed, source, lang)
 
     # --- in-app control (checked first) ---
     if any(w in query for w in ["pause", "resume", "next song", "previous song", "next track",
@@ -1096,7 +1210,7 @@ def process_query(query, source=None):
 
 def listen_loop(source):
     """Wake-word listening: 'OK Jarvis' activates, 'quiet' stops speech, 'offline' exits."""
-    global _pending
+    global _pending, _force_standby
     timeouts = 0
     hinted = False
     active_until = 0.0
@@ -1139,6 +1253,10 @@ def listen_loop(source):
                 continue
         if not process_query(query, source):
             return False
+        if _force_standby:  # AI chose standby: stay silent, wait for wake word
+            _force_standby = False
+            active_until = 0.0
+            continue
         active_until = time.time() + ACTIVE_WINDOW
         beep()  # your turn again
 
