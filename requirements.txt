@@ -4,3 +4,4 @@ PyAutoGUI~=0.9.54
 SpeechRecognition>=3.10.4
 pyjokes==0.6.0
 PyAudio~=0.2.14; sys_platform == "win32"
+Send2Trash>=1.8.0

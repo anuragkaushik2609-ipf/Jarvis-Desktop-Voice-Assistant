@@ -3,4 +3,5 @@
 .env
 assistant_name.txt
 jarvis_log.txt
+jarvis_config.json
 __pycache__/
