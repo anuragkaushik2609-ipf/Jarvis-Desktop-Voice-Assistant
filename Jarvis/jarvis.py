@@ -395,7 +395,7 @@ def take_screenshot(lang='en'):
     pyautogui.screenshot().save(str(path))
     speak(STRINGS[lang]['screenshot'].format(path), lang)
 
-def take_command(source):
+def take_command(source, prompt=False):
     _drain_mic(source)
     log(f"[mic] {STRINGS['en']['listening']}")
     try:
@@ -413,9 +413,15 @@ def take_command(source):
         except sr.UnknownValueError:
             continue  # try the next language
         except sr.RequestError:
-            speak(STRINGS['en']['net_error'])
+            if prompt:
+                speak(STRINGS['en']['net_error'])
+            else:
+                log("[mic] network error (silent)")
             return None
-    speak(STRINGS['en']['repeat'])
+    if prompt:
+        speak(STRINGS['en']['repeat'])
+    else:
+        log("[mic] unclear audio (ignored)")
     return None
 
 def music_player(query, lang='en'):
@@ -744,7 +750,7 @@ def delete_file(query, source, lang='en'):
         for i, m in enumerate(matches[:5], 1):
             speak(f"{i}: {m.name}", lang)
         speak(STRINGS['en']['which_number'], lang)
-        idx = _parse_number(take_command(source))
+        idx = _parse_number(take_command(source, prompt=True))
         if idx is None or not (1 <= idx <= len(matches)):
             speak(STRINGS['en']['cancel'], lang)
             return
@@ -752,7 +758,7 @@ def delete_file(query, source, lang='en'):
     else:
         target = matches[0]
     speak(STRINGS['en']['confirm_delete'].format(target.name), lang)
-    if not _is_yes(take_command(source)):
+    if not _is_yes(take_command(source, prompt=True)):
         speak(STRINGS['en']['cancel'], lang)
         return
     if send2trash is None:
@@ -765,7 +771,7 @@ def delete_file(query, source, lang='en'):
         log(f"[delete] error: {e!r}")
         speak(STRINGS['en']['delete_error'].format(target.name), lang)
         speak(STRINGS['en']['retry_ask'], lang)
-        if _is_yes(take_command(source)):
+        if _is_yes(take_command(source, prompt=True)):
             try:
                 send2trash(str(target))
                 speak(STRINGS['en']['deleted'].format(target.name), lang)
@@ -920,14 +926,15 @@ def listen_loop(source):
     hinted = False
     active_until = 0.0
     while True:
+        active = time.time() < active_until
         if _pending:  # a command captured while Jarvis was talking (barge-in)
             query = _pending
             _pending = None
         else:
-            query = take_command(source)
+            query = take_command(source, prompt=active)
         if not query:
             timeouts += 1
-            if timeouts >= 5 and not hinted:
+            if active and timeouts >= 5 and not hinted:
                 speak(STRINGS['en']['hear_hint'])
                 hinted = True
             continue
