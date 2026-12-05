@@ -4,6 +4,7 @@ import random
 import subprocess
 import sys
 import traceback
+import time
 import webbrowser as wb
 from pathlib import Path
 
@@ -61,7 +62,7 @@ except ImportError:
     winsound = None
 
 # AUDIO SETTINGS
-STT_LANGUAGES = ["en-IN", "fr-FR"]  # tried in order; put "fr-FR" first if you mainly speak French
+STT_LANGUAGES = ["en-IN"]  # add "fr-FR" to the list if you also speak French (slower on misses)
 ENERGY_SENSITIVITY = 0.6  # lower = more sensitive to soft speech (0.5 - 1.0)
 CALIBRATION_SECONDS = 1.5  # one-time startup calibration (stay quiet during it)
 LISTEN_TIMEOUT = 6  # seconds to wait for speech to start
@@ -96,7 +97,7 @@ STRINGS = {
         'opening': "Ouverture de {}.",
         'taking_screenshot': "Je prends une capture d'écran.",
         'done': "Terminé.",
-        'repeat': "Je n'ai pas bien entendu. Répétez, s'il vous plaît.",
+        'repeat': "Désolé, répétez s'il vous plaît.",
         'net_error': "Je n'arrive pas à joindre le service vocal. Vérifiez votre connexion internet.",
         'unknown': "Désolé, je ne connais pas encore cette commande.",
         'mic_error': "Micro introuvable. Vérifiez votre microphone.",
@@ -129,7 +130,7 @@ STRINGS = {
         'opening': "Opening {}.",
         'taking_screenshot': "Taking a screenshot.",
         'done': "Done.",
-        'repeat': "I couldn't hear that properly. Please say it again.",
+        'repeat': "Sorry, please say that again.",
         'net_error': "I can't reach the speech service. Please check your internet connection.",
         'unknown': "Sorry, I don't know that command yet.",
         'mic_error': "Microphone not found. Please check your mic.",
@@ -164,6 +165,7 @@ recognizer.dynamic_energy_threshold = True
 recognizer.pause_threshold = 1.0
 recognizer.non_speaking_duration = 0.6
 recognizer.dynamic_energy_adjustment_ratio = 1.2
+recognizer.operation_timeout = 5  # seconds; prevents endless hangs on slow network
 
 # CORE FUNCTIONS
 def speak(text, lang='en'):
@@ -193,11 +195,32 @@ def beep(freq=880, ms=150):
     else:
         log("\a")
 
-def setup_mic():
+def _drain_mic(source):
+    """Discard audio buffered while Jarvis was speaking, so it never hears itself."""
+    stream = getattr(source, "stream", None)
+    if stream is None:
+        return
+    ps = getattr(stream, "pyaudio_stream", None)
+    if ps is not None:
+        try:
+            n = ps.get_read_available()
+            if n > 0:
+                ps.read(n, exception_on_overflow=False)
+        except Exception:
+            pass
+        return
+    buf = getattr(stream, "_buffer", None)  # older SpeechRecognition versions
+    if buf is not None:
+        try:
+            buf.clear()
+        except Exception:
+            pass
+
+def setup_mic(source):
     """One-time calibration at startup so soft speech is picked up later."""
     speak(STRINGS['en']['calibrating'])
-    with sr.Microphone() as source:
-        recognizer.adjust_for_ambient_noise(source, duration=CALIBRATION_SECONDS)
+    _drain_mic(source)  # discard Jarvis's own voice before calibrating
+    recognizer.adjust_for_ambient_noise(source, duration=CALIBRATION_SECONDS)
     recognizer.energy_threshold = max(80, recognizer.energy_threshold * ENERGY_SENSITIVITY)
     log(f"[mic] calibrated, energy threshold = {recognizer.energy_threshold:.0f}")
 
@@ -237,17 +260,13 @@ def take_screenshot(lang='en'):
     pyautogui.screenshot().save(str(path))
     speak(STRINGS[lang]['screenshot'].format(path), lang)
 
-def take_command():
+def take_command(source):
+    _drain_mic(source)
+    log(f"[mic] {STRINGS['en']['listening']}")
     try:
-        with sr.Microphone() as source:
-            log(f"[mic] {STRINGS['en']['listening']}")
-            try:
-                audio = recognizer.listen(source, timeout=LISTEN_TIMEOUT, phrase_time_limit=PHRASE_LIMIT)
-            except sr.WaitTimeoutError:
-                log("[mic] silence (nothing captured)")
-                return None
-    except OSError:
-        speak(STRINGS['en']['mic_error'])
+        audio = recognizer.listen(source, timeout=LISTEN_TIMEOUT, phrase_time_limit=PHRASE_LIMIT)
+    except sr.WaitTimeoutError:
+        log("[mic] silence (nothing captured)")
         return None
 
     log(f"[mic] {STRINGS['en']['recognizing']}")
@@ -336,22 +355,12 @@ def process_query(query):
         speak(s['unknown'], lang)
     return True
 
-def main():
-    log(f"[start] python {sys.version.split()[0]} at {sys.executable}")
-    try:
-        setup_mic()
-    except OSError:
-        log("[error] No microphone found. Check your mic and try again.")
-        speak(STRINGS['en']['mic_error'])
-        sys.exit(1)
-
-    wish_me('en')
-    speak(STRINGS['en']['ready'])
-    beep()
+def listen_loop(source):
+    """Continuous listening on an already-open microphone. Returns False to stop."""
     timeouts = 0
     hinted = False
     while True:
-        query = take_command()
+        query = take_command(source)
         if not query:
             timeouts += 1
             if timeouts >= 5 and not hinted:
@@ -360,8 +369,27 @@ def main():
             continue
         timeouts = 0
         if not process_query(query):
-            break
+            return False
         beep()  # your turn again
+
+def main():
+    log(f"[start] python {sys.version.split()[0]} at {sys.executable}")
+    greeted = False
+    while True:
+        try:
+            with sr.Microphone() as source:
+                setup_mic(source)
+                if not greeted:
+                    wish_me('en')
+                    speak(STRINGS['en']['ready'])
+                    greeted = True
+                beep()
+                listen_loop(source)
+                return  # exit / shutdown command
+        except OSError:
+            log("[mic] device error - reopening microphone in 2 seconds")
+            speak(STRINGS['en']['mic_error'])
+            time.sleep(2)
 
 # MAIN
 if __name__ == "__main__":
