@@ -295,8 +295,8 @@ def _scan_voices(eng):
 # and keeps adapting, instead of resetting on every command.
 recognizer = sr.Recognizer()
 recognizer.dynamic_energy_threshold = True
-recognizer.pause_threshold = 1.0
-recognizer.non_speaking_duration = 0.6
+recognizer.pause_threshold = 0.7
+recognizer.non_speaking_duration = 0.45
 recognizer.dynamic_energy_adjustment_ratio = 1.2
 recognizer.operation_timeout = 5  # seconds; prevents endless hangs on slow network
 
@@ -373,17 +373,18 @@ def _edge_synth(text, voice):
                 pass
         return None
 
-def _split_chunks(text, limit=220):
-    """Group sentences into ~limit-char chunks (natural prosody, pipelined)."""
+def _split_chunks(text, limit=220, first_limit=110):
+    """Group sentences into chunks. The FIRST chunk is kept short so speech
+    starts quickly; later chunks are larger and synthesized while it plays."""
     parts = re.split(r'(?<=[.!?।])\s+', text)
     chunks, cur = [], ""
     for part in parts:
-        if len(cur) + len(part) + 1 <= limit:
-            cur = (cur + " " + part).strip()
-        else:
-            if cur:
-                chunks.append(cur)
+        cap = first_limit if not chunks else limit
+        if cur and len(cur) + len(part) + 1 > cap:
+            chunks.append(cur)
             cur = part
+        else:
+            cur = (cur + " " + part).strip()
     if cur:
         chunks.append(cur)
     return chunks or [text]
@@ -1053,7 +1054,7 @@ GROQ_MODEL = _ENV.get("GROQ_MODEL") or os.environ.get("GROQ_MODEL", "openai/gpt-
 TTS_ENGINE = (_ENV.get("TTS_ENGINE") or os.environ.get("TTS_ENGINE", "edge")).lower()
 EDGE_VOICE_EN = _ENV.get("JARVIS_VOICE_EN") or os.environ.get("JARVIS_VOICE_EN", "en-IN-PrabhatNeural")
 EDGE_VOICE_HI = _ENV.get("JARVIS_VOICE_HI") or os.environ.get("JARVIS_VOICE_HI", "hi-IN-MadhurNeural")
-EDGE_RATE = _ENV.get("JARVIS_VOICE_RATE") or os.environ.get("JARVIS_VOICE_RATE", "+0%")
+EDGE_RATE = _ENV.get("JARVIS_VOICE_RATE") or os.environ.get("JARVIS_VOICE_RATE", "+10%")
 
 GROQ_SYSTEM_PROMPT = (
     "You are Jarvis, a Windows desktop voice assistant. The user speaks English, Hindi or Hinglish. "
@@ -1102,7 +1103,7 @@ def groq_ask(query):
             json={"model": GROQ_MODEL,
                   "messages": [{"role": "system", "content": GROQ_SYSTEM_PROMPT},
                                {"role": "user", "content": query}],
-                  "temperature": 0.2, "max_tokens": 300},
+                  "temperature": 0.2, "max_tokens": 200},
             timeout=15)
         if resp.status_code == 429:
             log("[groq] rate limited (daily quota)")

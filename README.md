@@ -120,7 +120,7 @@ the built-in offline Windows voice, so it never goes silent. You can change the 
 TTS_ENGINE=edge                 # edge (neural) or pyttsx3 (offline only)
 JARVIS_VOICE_EN=en-IN-PrabhatNeural   # or en-US-AndrewMultilingualNeural / en-US-GuyNeural
 JARVIS_VOICE_HI=hi-IN-MadhurNeural
-JARVIS_VOICE_RATE=+0%           # e.g. +10% faster, -10% slower
+JARVIS_VOICE_RATE=+10%          # snappy default; +0% normal, +20% faster
 ```
 
 > Install the new voice dependency once: `.venv\Scripts\python.exe -m pip install -r requirements.txt`
