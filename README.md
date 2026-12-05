@@ -26,6 +26,27 @@ Jarvis is now more powerful and bilingual! Some of its key features include:
 - **Entertainment**: Play music from your local library or tell jokes.
 - **Productivity**: Take screenshots and save notes.
 
+## 🎙️ Voice Commands
+
+Speak after the beep. English / Hinglish both work.
+
+| Say | What happens |
+|---|---|
+| `open notepad` / `open cmd` / `open calculator` / `open chrome` / `open paint` | Opens that app |
+| `open file explorer` / `open settings` / `open task manager` | Opens Windows tools |
+| `play kesariya on youtube` | Finds the song and **auto-plays** it on YouTube |
+| `open youtube and play tu jana na piya` | Opens YouTube and plays the song |
+| `my favourite song is tu jana na piya` | Saves your favourite song |
+| `play my favourite song` | Plays the saved favourite |
+| `make a list` / `list banao` / `kitne app install kiye` | Builds a report: installed apps + running apps + storage usage, saves it to your Desktop and opens it |
+| `how much storage is used` / `kaun sa app khola hai` | Same system report |
+| `delete notes.txt` / `notes file delete karo` | Finds the file, **asks yes/no**, then moves it to the Recycle Bin (safe). Asks to retry if it's locked |
+| `time` / `date` / `screenshot` / `wikipedia <topic>` | Classic helpers |
+| `open youtube` / `open google` | Opens the site |
+| `exit` / `offline` | Stops Jarvis |
+
+> ⚠️ `shutdown` / `restart` really power off / reboot the PC. File delete always asks for confirmation and uses the Recycle Bin, so nothing is lost permanently.
+
 ## 📌 Key Advantages
 
 Why choose this version of Jarvis?
