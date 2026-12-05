@@ -107,13 +107,18 @@ hard-to-understand Hindi.
 - Hindi reply → `hi-IN-MadhurNeural` (male)
 - English / Hinglish reply → `en-IN-PrabhatNeural` (male)
 
+**Smooth & fast:** the reply is synthesized in a pipeline — the first part starts speaking
+right away while the next part is prepared in the background, so speech is **continuous**
+(no ruk-ruk / gaps) and starts quickly. Saying **"quiet" / "quit" / "offline"** still stops it
+mid-sentence.
+
 Needs internet for the neural voice. If it's unavailable, Jarvis automatically falls back to
 the built-in offline Windows voice, so it never goes silent. You can change the voice in
 `Jarvis/.env`:
 
 ```
 TTS_ENGINE=edge                 # edge (neural) or pyttsx3 (offline only)
-JARVIS_VOICE_EN=en-IN-PrabhatNeural
+JARVIS_VOICE_EN=en-IN-PrabhatNeural   # or en-US-AndrewMultilingualNeural / en-US-GuyNeural
 JARVIS_VOICE_HI=hi-IN-MadhurNeural
 JARVIS_VOICE_RATE=+0%           # e.g. +10% faster, -10% slower
 ```

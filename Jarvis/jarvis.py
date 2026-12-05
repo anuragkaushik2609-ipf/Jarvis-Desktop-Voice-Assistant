@@ -12,6 +12,8 @@ import traceback
 import time
 import asyncio
 import tempfile
+import threading
+import queue
 import webbrowser as wb
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -303,7 +305,12 @@ def _has_devanagari(text):
     return any('\u0900' <= ch <= '\u097F' for ch in text)
 
 def _play_mp3(path):
-    """Play an MP3 on Windows via the built-in MCI interface (no extra dependency)."""
+    """Play an MP3 on Windows via built-in MCI. Smooth, continuous playback.
+
+    A background watcher listens for a spoken control word (quiet/quit/offline)
+    and sets a stop flag; the main loop only polls MCI status, so playback is
+    never blocked by the speech-recognition call (no gaps between chunks).
+    """
     if sys.platform != "win32":
         return False
     try:
@@ -315,17 +322,38 @@ def _play_mp3(path):
         if r != 0:
             log(f"[tts] mci open failed ({r})")
             return False
-        winmm.mciSendStringW(f'play {alias} wait', None, 0, 0)
+        winmm.mciSendStringW(f'play {alias}', None, 0, 0)  # non-blocking -> smooth
+        stop_flag = threading.Event()
+
+        def watcher():
+            while not stop_flag.is_set():
+                if _mic_source is not None and _control_interrupt():
+                    stop_flag.set()
+                    return
+                stop_flag.wait(0.4)
+
+        if _mic_source is not None:
+            threading.Thread(target=watcher, daemon=True).start()
+        buf = ctypes.create_unicode_buffer(64)
+        while True:
+            winmm.mciSendStringW(f'status {alias} mode', buf, 64, 0)
+            if buf.value.strip() != "playing":
+                break
+            if stop_flag.is_set():
+                winmm.mciSendStringW(f'stop {alias}', None, 0, 0)
+                break
+            time.sleep(0.04)
+        stop_flag.set()
         winmm.mciSendStringW(f'close {alias}', None, 0, 0)
         return True
     except Exception as e:
         log(f"[tts] mci error: {e!r}")
         return False
 
-def _edge_say(text, voice):
-    """Synthesize with a free neural voice and play it. Returns False to fall back."""
+def _edge_synth(text, voice):
+    """Synthesize one chunk to a temp MP3. Returns the path, or None on failure."""
     if edge_tts is None:
-        return False
+        return None
     path = None
     try:
         fd, path = tempfile.mkstemp(suffix=".mp3", prefix="jarvis_")
@@ -334,24 +362,85 @@ def _edge_say(text, voice):
                                     connect_timeout=8, receive_timeout=15)
         asyncio.run(asyncio.wait_for(comm.save(path), timeout=20))
         if os.path.getsize(path) == 0:
-            return False
-        return _play_mp3(path)
+            return None
+        return path
     except Exception as e:
         log(f"[tts] edge error: {e!r}")
-        return False
-    finally:
         if path:
             try:
                 os.remove(path)
             except Exception:
                 pass
+        return None
+
+def _split_chunks(text, limit=220):
+    """Group sentences into ~limit-char chunks (natural prosody, pipelined)."""
+    parts = re.split(r'(?<=[.!?।])\s+', text)
+    chunks, cur = [], ""
+    for part in parts:
+        if len(cur) + len(part) + 1 <= limit:
+            cur = (cur + " " + part).strip()
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = part
+    if cur:
+        chunks.append(cur)
+    return chunks or [text]
+
+_TTS_DONE = object()
+
+def _edge_speak(text, voice):
+    """Pipelined neural speech: synthesize the next chunk while the current one
+    plays, so playback is continuous (no gaps) and starts fast. Returns True if
+    anything was spoken."""
+    chunks = _split_chunks(text)
+    q = queue.Queue()
+    stop = threading.Event()
+
+    def producer():
+        for ch in chunks:
+            if stop.is_set():
+                break
+            q.put(_edge_synth(ch, voice))
+        q.put(_TTS_DONE)
+
+    threading.Thread(target=producer, daemon=True).start()
+    played = False
+    try:
+        while True:
+            item = q.get()
+            if item is _TTS_DONE:
+                break
+            if item:
+                ok = _play_mp3(item)
+                try:
+                    os.remove(item)
+                except Exception:
+                    pass
+                if ok:
+                    played = True
+                elif not played:
+                    break  # playback unsupported -> fall back to offline voice
+            if _pending or stop.is_set():
+                break
+    finally:
+        stop.set()
+        while True:
+            try:
+                leftover = q.get_nowait()
+            except queue.Empty:
+                break
+            if leftover and leftover is not _TTS_DONE:
+                try:
+                    os.remove(leftover)
+                except Exception:
+                    pass
+    return played
 
 def _say_once(text, lang='en'):
-    # Primary: free Microsoft neural voice (clear male Hindi + English). Needs internet.
-    voice = EDGE_VOICE_HI if _has_devanagari(text) else EDGE_VOICE_EN
-    if TTS_ENGINE != "pyttsx3" and _edge_say(text, voice):
-        return
-    # Fallback: local Windows SAPI voice (works offline).
+    """Offline fallback: local Windows SAPI voice, whole line at once."""
+    log("[tts] using offline SAPI voice (neural unavailable)")
     try:
         eng = pyttsx3.init()
         eng.setProperty('rate', 175)
@@ -365,14 +454,12 @@ def _say_once(text, lang='en'):
     except Exception as e:
         log(f"[tts] error: {e!r}")
 
-def _check_interrupt():
-    """Between sentences, listen briefly; if the user speaks, stop talking."""
+def _control_interrupt():
+    """During playback, stop only on a spoken control word (quiet/quit/offline)."""
     global _pending
-    if _mic_source is None:
-        return False
     try:
         _drain_mic(_mic_source)
-        audio = recognizer.listen(_mic_source, timeout=0.3, phrase_time_limit=3)
+        audio = recognizer.listen(_mic_source, timeout=0.3, phrase_time_limit=2)
     except Exception:
         return False
     try:
@@ -381,26 +468,26 @@ def _check_interrupt():
         return False
     if not q:
         return False
-    log(f"[interrupt] {q}")
-    if is_quiet(q):
+    # STRICT exact match only: Jarvis's own sentences contain words like 'quiet',
+    # so a loose match would make it stop on its own voice. Exact words only.
+    if q in QUIET_WORDS or q in STANDBY_WORDS or q in OFFLINE_WORDS:
+        log(f"[interrupt] {q}")
+        _pending = q
         return True
-    _pending = q  # user spoke -> stop and handle their words next
-    return True
+    return False
 
 def speak(text, lang='en'):
     log(f"[jarvis] {text}")
     if not text:
         return
-    # Long text is spoken sentence-by-sentence so the user can interrupt
-    # ("quiet" to stop, or a new command to change the task mid-way).
-    parts = re.split(r'(?<=[.!?])\s+', text) if (len(text) > 250 and _mic_source is not None) else [text]
-    for i, part in enumerate(parts):
-        if not part.strip():
-            continue
-        _say_once(part, lang)
-        if i < len(parts) - 1 and _check_interrupt():
-            log("[tts] interrupted by user")
+    # Neural voice: synthesize the entire line in ONE call and play it
+    # continuously -> fast, smooth, natural (no sentence-by-sentence gaps).
+    if TTS_ENGINE != "pyttsx3" and edge_tts is not None:
+        voice = EDGE_VOICE_HI if _has_devanagari(text) else EDGE_VOICE_EN
+        if _edge_speak(text, voice):
             return
+    # Offline fallback: speak the whole line at once (still continuous).
+    _say_once(text, lang)
 
 def beep(freq=880, ms=150):
     """Short cue meaning: Jarvis is listening, your turn to speak."""
