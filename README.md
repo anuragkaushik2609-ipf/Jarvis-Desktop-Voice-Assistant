@@ -28,11 +28,27 @@ Jarvis is now more powerful and bilingual! Some of its key features include:
 
 ## 🎙️ Voice Commands
 
-Speak after the beep. English / Hinglish both work.
+**Wake word:** say **"OK Jarvis"** (or just "Jarvis") to activate — like "OK Google". For 20 seconds
+after that you can give commands directly. English, Hindi and Hinglish all work.
+
+**Control words (no wake word needed):**
+- **"quiet"** / "chup" → Jarvis stops talking mid-sentence and listens to you
+- **"offline"** → Jarvis goes to sleep (only this word stops it — no accidental exits)
+- While Jarvis is talking, just speak — it stops and takes your new command (change/cancel mid-task)
 
 | Say | What happens |
 |---|---|
+| `ok jarvis` | "Yes? I'm listening." — then give your command |
 | `open notepad` / `open cmd` / `open calculator` / `open chrome` / `open paint` | Opens that app |
+| `open 3d viewer` / `alarms` / `camera` / `calendar` / `copilot` / `cortana` | Opens Windows apps |
+| `open groove music` / `maps` / `mail` / `microsoft store` / `photos` / `phone link` | More Windows apps |
+| `open spotify` / `sticky notes` / `voice recorder` / `tips` / `lively wallpaper` | Store / desktop apps |
+| `open <any app name>` | Finds and opens it via Windows Start search |
+| `calculate 5 plus 3` / `kitna hota hai 12 times 4` | Speaks the answer |
+| `pause` / `next song` / `previous song` | Controls music in any player |
+| `volume up` / `volume down` / `mute` | System volume |
+| `close this window` / `band karo` | Closes the active window |
+| `write note buy milk` / `note likho ...` | Types it into Sticky Notes |
 | `open file explorer` / `open settings` / `open task manager` | Opens Windows tools |
 | `play kesariya on youtube` | Finds the song and **auto-plays** it on YouTube |
 | `open youtube and play tu jana na piya` | Opens YouTube and plays the song |
